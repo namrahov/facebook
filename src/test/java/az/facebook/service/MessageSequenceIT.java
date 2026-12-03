@@ -18,15 +18,11 @@ import java.util.concurrent.Future;
 import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 /** The per-conversation sequence: 1, 2, 3, ... per conversation, no duplicates, no gaps, even under concurrency. */
 class MessageSequenceIT extends IntegrationTest {
-
-    @Autowired
-    private MessageService messages;
 
     @Test
     void sequencesStartAtOneAndIncreaseByOne() {

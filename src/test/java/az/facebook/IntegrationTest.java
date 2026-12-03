@@ -1,6 +1,8 @@
 package az.facebook;
 
 import az.facebook.service.ConversationService;
+import az.facebook.service.DeviceService;
+import az.facebook.service.MessageService;
 import az.facebook.service.UserService;
 
 import java.util.Set;
@@ -37,6 +39,12 @@ public abstract class IntegrationTest {
     protected ConversationService conversations;
 
     @Autowired
+    protected DeviceService devices;
+
+    @Autowired
+    protected MessageService messages;
+
+    @Autowired
     protected JdbcClient jdbc;
 
     protected long newUser() {
@@ -50,6 +58,14 @@ public abstract class IntegrationTest {
 
     protected long newGroup(long creator, Long... members) {
         return conversations.createGroup(creator, "group", Set.of(members)).getId();
+    }
+
+    protected long newDevice(long userId, String name) {
+        return devices.register(userId, name).getId();
+    }
+
+    protected long send(long senderId, long conversationId, String body) {
+        return messages.send(senderId, conversationId, UUID.randomUUID(), body).message().getSequence();
     }
 
     protected long lastSequence(long conversationId) {

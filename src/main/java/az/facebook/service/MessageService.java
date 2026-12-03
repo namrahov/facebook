@@ -32,14 +32,17 @@ public class MessageService {
     private final MessageRepository messages;
     private final ConversationSequenceRepository sequences;
     private final ConversationService conversations;
+    private final ReceiptService receipts;
     private final SnowflakeIdGenerator ids;
     private final TransactionTemplate tx;
 
     public MessageService(MessageRepository messages, ConversationSequenceRepository sequences,
-                          ConversationService conversations, SnowflakeIdGenerator ids, TransactionTemplate tx) {
+                          ConversationService conversations, ReceiptService receipts, SnowflakeIdGenerator ids,
+                          TransactionTemplate tx) {
         this.messages = messages;
         this.sequences = sequences;
         this.conversations = conversations;
+        this.receipts = receipts;
         this.ids = ids;
         this.tx = tx;
     }
@@ -77,8 +80,10 @@ public class MessageService {
         conversations.requireMember(conversationId, senderId);
         long sequence = sequences.next(conversationId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Conversation not found"));
-        return messages.saveAndFlush(
+        MessageEntity saved = messages.saveAndFlush(
                 new MessageEntity(ids.nextId(), conversationId, sequence, senderId, clientMessageId, body));
+        receipts.onOwnMessage(senderId, conversationId, sequence);
+        return saved;
     }
 
     /**
