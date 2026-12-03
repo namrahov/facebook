@@ -1,6 +1,8 @@
 package az.facebook.service;
 
+import az.facebook.dto.response.MessageResponse;
 import az.facebook.entity.MessageEntity;
+import az.facebook.event.MessageCreatedEvent;
 import az.facebook.repository.ConversationSequenceRepository;
 import az.facebook.repository.MessageRepository;
 import az.facebook.util.SnowflakeIdGenerator;
@@ -16,8 +18,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * Accepting a message is one short transaction: take the conversation's next sequence, insert the message.
- * Once it commits, the message is SENT (durably stored) and has its final position in the conversation.
+ * Accepting a message is one short transaction: take the conversation's next sequence, insert the message, update
+ * the unread counts and write the message.created event to the outbox. Once it commits, the message is SENT
+ * (durably stored), has its final position in the conversation, and is on its way to the members' devices.
  */
 @Service
 public class MessageService {
@@ -33,16 +36,18 @@ public class MessageService {
     private final ConversationSequenceRepository sequences;
     private final ConversationService conversations;
     private final ReceiptService receipts;
+    private final OutboxService outbox;
     private final SnowflakeIdGenerator ids;
     private final TransactionTemplate tx;
 
     public MessageService(MessageRepository messages, ConversationSequenceRepository sequences,
-                          ConversationService conversations, ReceiptService receipts, SnowflakeIdGenerator ids,
-                          TransactionTemplate tx) {
+                          ConversationService conversations, ReceiptService receipts, OutboxService outbox,
+                          SnowflakeIdGenerator ids, TransactionTemplate tx) {
         this.messages = messages;
         this.sequences = sequences;
         this.conversations = conversations;
         this.receipts = receipts;
+        this.outbox = outbox;
         this.ids = ids;
         this.tx = tx;
     }
@@ -83,6 +88,10 @@ public class MessageService {
         MessageEntity saved = messages.saveAndFlush(
                 new MessageEntity(ids.nextId(), conversationId, sequence, senderId, clientMessageId, body));
         receipts.onNewMessage(senderId, conversationId, sequence);
+        // Same transaction: the event exists exactly when the message does. A retried or rolled-back duplicate
+        // never gets this far, so it pushes nothing.
+        outbox.append(new MessageCreatedEvent(UUID.randomUUID(), conversationId, conversations.memberIds(conversationId),
+                MessageResponse.from(saved)));
         return saved;
     }
 

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<title>Messenger demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --line:#dde1e6; --text:#1c1e21; --muted:#65676b; --me:#0084ff; --peer:#e4e6eb; --blue:#0084ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:720px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:16px; margin:0 0 12px; }
+  .muted { color:var(--muted); font-size:12px; }
+  button { font:inherit; padding:6px 12px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button.primary { background:var(--me); color:#fff; border-color:var(--me); }
+  a { color:var(--me); }
+  #header { display:flex; justify-content:space-between; align-items:center; }
+  #status { font-size:12px; padding:2px 8px; border-radius:10px; background:#eee; }
+  #status.on { background:#d8f5dd; } #status.off { background:#fde2e2; }
+  #badge { background:#e41e3f; color:#fff; border-radius:10px; padding:0 8px; font-size:12px; margin-left:6px; }
+  #messages { height:360px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:8px 0; }
+  .msg { max-width:75%; padding:6px 10px; border-radius:14px; }
+  .msg.peer { align-self:flex-start; background:var(--peer); }
+  .msg.me { align-self:flex-end; background:var(--me); color:#fff; }
+  .msg .meta { font-size:11px; opacity:.75; margin-top:2px; text-align:right; }
+  .ticks.read { color:#bfe0ff; font-weight:bold; }
+  form { display:flex; gap:8px; } form input { flex:1; padding:8px; border-radius:8px; border:1px solid var(--line); font:inherit; }
+  #log { font:12px/1.4 ui-monospace, monospace; max-height:180px; overflow-y:auto; white-space:pre-wrap; background:#fafafa; border:1px solid var(--line); border-radius:8px; padding:8px; }
+  label { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <div class="card" id="setup">
+    <h1>Messenger demo</h1>
+    <p class="muted">Development page: REST + WebSocket (/ws). Creates two users with one device each and a 1-to-1 chat,
+      then open each user in its own tab (or a second device of the same user).</p>
+    <button class="primary" id="create">Demo yarat</button>
+    <div id="links"></div>
+  </div>
+
+  <div class="card" id="client" hidden>
+    <div id="header">
+      <h2><span id="title"></span><span id="badge" hidden></span></h2>
+      <span id="status" class="off">offline</span>
+    </div>
+    <label><input type="checkbox" id="autoread" checked> Pəncərə aktiv olanda avtomatik "oxundu" göndər</label>
+    <div id="messages"></div>
+    <form id="composer"><input id="text" placeholder="Mesaj yaz..." autocomplete="off"><button class="primary">Göndər</button></form>
+    <p class="muted">✓ göndərildi (SENT) · ✓✓ çatdırıldı (DELIVERED) · <b style="color:var(--blue)">✓✓</b> oxundu (READ)</p>
+    <h2>WebSocket frames</h2>
+    <div id="log"></div>
+  </div>
+</main>
+<script>
+const params = new URLSearchParams(location.search);
+const me = params.get('userId'), device = params.get('deviceId'), chat = params.get('conversationId');
+const $ = id => document.getElementById(id);
+
+async function api(method, path, body, user = me, dev = device) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (user) headers['X-User-Id'] = user;
+  if (dev) headers['X-Device-Id'] = dev;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  if (!res.ok) throw new Error(method + ' ' + path + ' → ' + res.status);
+  return res.status === 204 ? null : res.json();
+}
+
+// ---- setup: two users, a device each, a chat ----
+$('create').onclick = async () => {
+  const s = Math.random().toString(36).slice(2, 7);
+  const ahmed = await api('POST', '/api/users', { username: 'ahmed_' + s, displayName: 'Əhməd' }, null);
+  const nurlan = await api('POST', '/api/users', { username: 'nurlan_' + s, displayName: 'Nurlan' }, null);
+  const ahmedPhone = await api('POST', '/api/devices', { name: 'Android' }, ahmed.id);
+  const nurlanPhone = await api('POST', '/api/devices', { name: 'iPhone' }, nurlan.id);
+  const nurlanTablet = await api('POST', '/api/devices', { name: 'iPad' }, nurlan.id);
+  const c = await api('POST', '/api/conversations/direct', { peerId: nurlan.id }, ahmed.id);
+  const link = (u, d, label) => `<li><a href="?userId=${u}&deviceId=${d}&conversationId=${c.id}" target="_blank">${label}</a></li>`;
+  $('links').innerHTML = '<ul>' + link(ahmed.id, ahmedPhone.id, 'Əhməd — Android')
+    + link(nurlan.id, nurlanPhone.id, 'Nurlan — iPhone') + link(nurlan.id, nurlanTablet.id, 'Nurlan — iPad') + '</ul>';
+};
+
+// ---- client ----
+const messages = new Map();      // sequence -> message
+const othersDelivered = {};      // userId -> furthest delivered sequence (max of all their devices)
+const othersRead = {};           // userId -> read sequence
+let lastSeq = 0, readUpTo = 0, unread = 0, socket, retry = 1000;
+
+function log(dir, obj) {
+  const line = document.createElement('div');
+  line.textContent = dir + ' ' + JSON.stringify(obj);
+  $('log').prepend(line);
+}
+
+function render() {
+  $('badge').hidden = unread === 0;
+  $('badge').textContent = unread;
+  const box = $('messages');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.innerHTML = '';
+  [...messages.values()].sort((a, b) => a.sequence - b.sequence).forEach(m => {
+    const mine = m.senderId === me;
+    const div = document.createElement('div');
+    div.className = 'msg ' + (mine ? 'me' : 'peer');
+    div.textContent = m.body;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = '#' + m.sequence + ' ';
+    if (mine) {
+      const ticks = document.createElement('span');
+      const read = Object.values(othersRead).some(v => v >= m.sequence);
+      const delivered = read || Object.values(othersDelivered).some(v => v >= m.sequence);
+      ticks.className = 'ticks' + (read ? ' read' : '');
+      ticks.textContent = delivered ? '✓✓' : '✓';
+      meta.append(ticks);
+    }
+    div.append(meta);
+    box.append(div);
+  });
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function add(m) {
+  if (messages.has(m.sequence)) return;        // duplicates (at-least-once) are harmless
+  messages.set(m.sequence, m);
+  lastSeq = Math.max(lastSeq, m.sequence);
+}
+
+/** What we missed: the REST sync, the source of truth. */
+async function sync() {
+  const c = await api('GET', '/api/conversations/' + chat);
+  $('title').textContent = c.type === 'DIRECT' ? 'Söhbət ' + c.id : c.title;
+  unread = c.unreadCount; readUpTo = c.lastReadSequence;
+  for (;;) {
+    const page = await api('GET', `/api/conversations/${chat}/messages?afterSequence=${lastSeq}&limit=100`);
+    page.forEach(add);
+    if (page.length < 100) break;
+  }
+  const r = await api('GET', `/api/conversations/${chat}/receipts`);
+  r.members.filter(m => m.userId !== me).forEach(m => {
+    othersDelivered[m.userId] = Math.max(othersDelivered[m.userId] || 0, m.deliveredUpTo);
+    othersRead[m.userId] = Math.max(othersRead[m.userId] || 0, m.readUpTo);
+  });
+  render();
+  ack();
+}
+
+function sendFrame(f) { if (socket && socket.readyState === 1) { socket.send(JSON.stringify(f)); log('→', f); } }
+
+/** Delivered: always, as soon as messages are stored here. Read: only when the user can see them. */
+function ack() {
+  if (lastSeq === 0) return;
+  sendFrame({ type: 'delivered', conversationId: chat, upToSequence: lastSeq });
+  if ($('autoread').checked && document.hasFocus() && lastSeq > readUpTo) {
+    sendFrame({ type: 'read', conversationId: chat, upToSequence: lastSeq });
+  }
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  socket = new WebSocket(`${proto}://${location.host}/ws?userId=${me}&deviceId=${device}`);
+  socket.onopen = () => { $('status').textContent = 'online'; $('status').className = 'on'; retry = 1000; sync(); };
+  socket.onclose = () => {
+    $('status').textContent = 'offline'; $('status').className = 'off';
+    setTimeout(connect, retry); retry = Math.min(retry * 2, 15000);   // reconnect, then sync again
+  };
+  socket.onmessage = e => {
+    const f = JSON.parse(e.data);
+    log('←', f);
+    if (f.conversationId && f.conversationId !== chat) return;
+    switch (f.type) {
+      case 'message':
+        if (f.message.sequence > lastSeq + 1) { sync(); return; }    // a gap: we missed something
+        add(f.message);
+        if (f.message.senderId !== me && f.message.sequence > readUpTo) unread++;
+        if (f.message.senderId === me) { readUpTo = Math.max(readUpTo, f.message.sequence); unread = 0; }
+        render(); ack();
+        break;
+      case 'delivered':
+        if (f.userId !== me) othersDelivered[f.userId] = Math.max(othersDelivered[f.userId] || 0, f.upToSequence);
+        render(); break;
+      case 'read':
+        if (f.userId !== me) othersRead[f.userId] = Math.max(othersRead[f.userId] || 0, f.upToSequence);
+        else { readUpTo = Math.max(readUpTo, f.upToSequence); unread = f.unreadCount; }   // read on another device
+        render(); break;
+      case 'ack':
+        if (f.request === 'read') { readUpTo = Math.max(readUpTo, f.upToSequence); unread = f.unreadCount; render(); }
+        break;
+    }
+  };
+}
+
+$('composer').onsubmit = async e => {
+  e.preventDefault();
+  const body = $('text').value.trim();
+  if (!body) return;
+  $('text').value = '';
+  const m = await api('POST', `/api/conversations/${chat}/messages`, { clientMessageId: crypto.randomUUID(), body });
+  add(m); render();
+};
+window.addEventListener('focus', ack);
+
+if (me && device && chat) {
+  $('setup').hidden = true;
+  $('client').hidden = false;
+  connect();
+}
+</script>
+</body>
+</html>

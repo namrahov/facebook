@@ -13,12 +13,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Base for integration tests: the whole application against a real PostgreSQL in Docker (schema from Liquibase),
- * started once and shared by all *IT classes. Tests do not clean up; each creates its own users and conversations,
- * so they never see each other's data.
+ * Base for integration tests: the whole application against a real PostgreSQL and Kafka in Docker (schema from
+ * Liquibase), started once and shared by all *IT classes. Tests do not clean up; each creates its own users and
+ * conversations, so they never see each other's data.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 public abstract class IntegrationTest {
@@ -26,8 +27,12 @@ public abstract class IntegrationTest {
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
 
+    @ServiceConnection
+    static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.9.1");
+
     static {
         POSTGRES.start();
+        KAFKA.start();
     }
 
     private static final AtomicInteger USER_COUNTER = new AtomicInteger();

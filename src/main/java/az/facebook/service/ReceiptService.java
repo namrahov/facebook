@@ -1,6 +1,8 @@
 package az.facebook.service;
 
 import az.facebook.entity.ConversationEntity;
+import az.facebook.event.DeliveredEvent;
+import az.facebook.event.ReadEvent;
 import az.facebook.repository.CursorRepository;
 import az.facebook.repository.CursorRepository.CursorUpdate;
 import az.facebook.repository.CursorRepository.MemberCursors;
@@ -9,6 +11,7 @@ import az.facebook.repository.CursorRepository.ReadUpdate;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -37,34 +40,53 @@ public class ReceiptService {
     private final CursorRepository cursors;
     private final ConversationService conversations;
     private final DeviceService devices;
+    private final OutboxService outbox;
     private final TransactionTemplate tx;
 
     public ReceiptService(CursorRepository cursors, ConversationService conversations, DeviceService devices,
-                          TransactionTemplate tx) {
+                          OutboxService outbox, TransactionTemplate tx) {
         this.cursors = cursors;
         this.conversations = conversations;
         this.devices = devices;
+        this.outbox = outbox;
         this.tx = tx;
     }
 
-    /** DELIVERED: this device has stored every message of the conversation up to {@code upToSequence}. */
+    /**
+     * DELIVERED: this device has stored every message of the conversation up to {@code upToSequence}.
+     * A real move also tells the other members (the sender's ✓✓), through the outbox in the same transaction;
+     * a duplicate or older ACK tells nobody.
+     */
     public CursorUpdate markDelivered(long userId, long deviceId, long conversationId, long upToSequence) {
         devices.requireOwned(deviceId, userId);
         requireExistingSequence(conversations.get(conversationId, userId), upToSequence);
-        return cursors.advanceDelivered(deviceId, userId, conversationId, upToSequence);
+        return tx.execute(status -> {
+            CursorUpdate update = cursors.advanceDelivered(deviceId, userId, conversationId, upToSequence);
+            if (update.advanced()) {
+                outbox.append(new DeliveredEvent(UUID.randomUUID(), conversationId,
+                        conversations.memberIds(conversationId), userId, deviceId, update.value()));
+            }
+            return update;
+        });
     }
 
     /**
      * READ: the user has seen everything up to {@code upToSequence}, on this device. A device can only show what
      * it has stored, so the device's delivery cursor moves too, in the same transaction. The unread count drops by
      * exactly the messages that became read; anything newer than {@code upToSequence} stays unread.
+     * A real move is pushed to every member (blue ✓✓, and the new badge on the reader's other devices).
      */
     public ReadUpdate markRead(long userId, long deviceId, long conversationId, long upToSequence) {
         devices.requireOwned(deviceId, userId);
         requireExistingSequence(conversations.get(conversationId, userId), upToSequence);
         return tx.execute(status -> {
             cursors.advanceDelivered(deviceId, userId, conversationId, upToSequence);
-            return cursors.advanceRead(userId, conversationId, upToSequence);
+            ReadUpdate update = cursors.advanceRead(userId, conversationId, upToSequence);
+            if (update.advanced()) {
+                outbox.append(new ReadEvent(UUID.randomUUID(), conversationId,
+                        conversations.memberIds(conversationId), userId, update.value(), update.unreadCount()));
+            }
+            return update;
         });
     }
 
