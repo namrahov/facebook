@@ -25,10 +25,25 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  kafka:
+    # docker/docker-compose.yml maps this project's broker to 9094, so it can run next to twitter/youtube (9092).
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9094}
+    producer:
+      # Wait for all in-sync replicas; idempotence stops broker-side duplicates on producer retries.
+      acks: all
+      properties:
+        enable.idempotence: true
+        # send() blocks up to this long when the broker is unreachable (default 60 s).
+        max.block.ms: 5000
+
+facebook:
+  outbox:
+    # How often committed events are moved to Kafka: the floor of real-time latency (poll, not push).
+    poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:100}
 
 server:
   # 8080 twitter, 8081 whatsapp/instagram, 8082 youtube.
-  port: ${SERVER_PORT:8080}
+  port: ${SERVER_PORT:4444}
 
 management:
   endpoints:
