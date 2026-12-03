@@ -2,6 +2,7 @@ package az.facebook.controller;
 
 import az.facebook.dto.request.CursorRequest;
 import az.facebook.dto.response.CursorResponse;
+import az.facebook.dto.response.ReadResponse;
 import az.facebook.dto.response.ReceiptsResponse;
 import az.facebook.security.CurrentDevice;
 import az.facebook.security.CurrentUser;
@@ -37,11 +38,14 @@ public class ReceiptController {
                 receipts.markDelivered(userId, deviceId, conversationId, request.upToSequence()));
     }
 
-    /** Sent when the user has seen the messages up to N on this device. Also counts as delivered to this device. */
+    /**
+     * Sent when the user has seen the messages up to N on this device. Also counts as delivered to this device.
+     * Returns the unread count left, which stays above 0 if newer messages arrived meanwhile.
+     */
     @PostMapping("/read")
-    public CursorResponse read(@CurrentUser long userId, @CurrentDevice long deviceId,
-                               @PathVariable long conversationId, @Valid @RequestBody CursorRequest request) {
-        return CursorResponse.from(conversationId,
+    public ReadResponse read(@CurrentUser long userId, @CurrentDevice long deviceId,
+                             @PathVariable long conversationId, @Valid @RequestBody CursorRequest request) {
+        return ReadResponse.from(conversationId,
                 receipts.markRead(userId, deviceId, conversationId, request.upToSequence()));
     }
 

@@ -3,10 +3,14 @@ package az.facebook.controller;
 import az.facebook.dto.request.CreateDirectConversationRequest;
 import az.facebook.dto.request.CreateGroupRequest;
 import az.facebook.dto.response.ConversationResponse;
+import az.facebook.entity.ConversationEntity;
+import az.facebook.repository.CursorRepository.ReadState;
 import az.facebook.security.CurrentUser;
 import az.facebook.service.ConversationService;
+import az.facebook.service.ReceiptService;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import jakarta.validation.Valid;
@@ -25,9 +29,11 @@ import org.springframework.web.server.ResponseStatusException;
 public class ConversationController {
 
     private final ConversationService conversations;
+    private final ReceiptService receipts;
 
-    public ConversationController(ConversationService conversations) {
+    public ConversationController(ConversationService conversations, ReceiptService receipts) {
         this.conversations = conversations;
+        this.receipts = receipts;
     }
 
     /** Opens the 1-to-1 chat with {@code peerId}; returns the existing one if the two already have a chat. */
@@ -35,7 +41,7 @@ public class ConversationController {
     public ConversationResponse direct(@CurrentUser long userId,
                                        @Valid @RequestBody CreateDirectConversationRequest request) {
         var conversation = conversations.getOrCreateDirect(userId, parseId(request.peerId()));
-        return ConversationResponse.from(conversation, conversations.memberIds(conversation.getId()));
+        return withMembers(userId, conversation);
     }
 
     @PostMapping("/groups")
@@ -43,19 +49,29 @@ public class ConversationController {
     public ConversationResponse group(@CurrentUser long userId, @Valid @RequestBody CreateGroupRequest request) {
         var memberIds = request.memberIds().stream().map(ConversationController::parseId).collect(Collectors.toSet());
         var conversation = conversations.createGroup(userId, request.title(), memberIds);
-        return ConversationResponse.from(conversation, conversations.memberIds(conversation.getId()));
+        return withMembers(userId, conversation);
     }
 
-    /** The caller's conversations, newest first. */
+    /**
+     * The caller's conversations, newest first, each with the caller's unread badge. Two queries whatever the
+     * number of conversations: the badges come from the materialized unread counts, not from counting messages.
+     */
     @GetMapping
     public List<ConversationResponse> mine(@CurrentUser long userId) {
-        return conversations.listForMember(userId).stream().map(ConversationResponse::from).toList();
+        Map<Long, ReadState> reads = receipts.readStates(userId);
+        return conversations.listForMember(userId).stream()
+                .map(c -> ConversationResponse.from(c, reads.getOrDefault(c.getId(), ReadState.NONE)))
+                .toList();
     }
 
     @GetMapping("/{conversationId}")
     public ConversationResponse get(@CurrentUser long userId, @PathVariable long conversationId) {
-        var conversation = conversations.get(conversationId, userId);
-        return ConversationResponse.from(conversation, conversations.memberIds(conversationId));
+        return withMembers(userId, conversations.get(conversationId, userId));
+    }
+
+    private ConversationResponse withMembers(long userId, ConversationEntity conversation) {
+        return ConversationResponse.from(conversation, receipts.readState(userId, conversation.getId()),
+                conversations.memberIds(conversation.getId()));
     }
 
     /** The pattern allows 19 digits, a few of which overflow a long. */

@@ -28,7 +28,7 @@ spring:
 
 server:
   # 8080 twitter, 8081 whatsapp/instagram, 8082 youtube.
-  port: ${SERVER_PORT:8083}
+  port: ${SERVER_PORT:8080}
 
 management:
   endpoints:

@@ -4,8 +4,11 @@ import az.facebook.entity.ConversationEntity;
 import az.facebook.repository.CursorRepository;
 import az.facebook.repository.CursorRepository.CursorUpdate;
 import az.facebook.repository.CursorRepository.MemberCursors;
+import az.facebook.repository.CursorRepository.ReadState;
+import az.facebook.repository.CursorRepository.ReadUpdate;
 
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -53,9 +56,10 @@ public class ReceiptService {
 
     /**
      * READ: the user has seen everything up to {@code upToSequence}, on this device. A device can only show what
-     * it has stored, so the device's delivery cursor moves too, in the same transaction.
+     * it has stored, so the device's delivery cursor moves too, in the same transaction. The unread count drops by
+     * exactly the messages that became read; anything newer than {@code upToSequence} stays unread.
      */
-    public CursorUpdate markRead(long userId, long deviceId, long conversationId, long upToSequence) {
+    public ReadUpdate markRead(long userId, long deviceId, long conversationId, long upToSequence) {
         devices.requireOwned(deviceId, userId);
         requireExistingSequence(conversations.get(conversationId, userId), upToSequence);
         return tx.execute(status -> {
@@ -70,12 +74,25 @@ public class ReceiptService {
         return new ReceiptsView(conversationId, conversation.getLastSequence(), cursors.memberCursors(conversationId));
     }
 
+    /** The caller's read cursor and unread count in one conversation. Membership is the caller's to check. */
+    public ReadState readState(long userId, long conversationId) {
+        return cursors.readState(userId, conversationId);
+    }
+
+    /** The caller's read state in every conversation that has one; missing means nothing unread. */
+    public Map<Long, ReadState> readStates(long userId) {
+        return cursors.readStates(userId);
+    }
+
     /**
-     * Writing a message means having seen the conversation up to it, so the sender's own read cursor moves to it.
-     * Runs in the sending transaction: if the message rolls back, so does this.
+     * A message was stored: it is unread for everyone else, and its sender has seen the conversation up to it (so
+     * the sender's read cursor moves and their unread count drops to what is left after it — 0, since nothing newer
+     * can exist while the sending transaction holds the sequence lock).
+     * Runs in the sending transaction: if the message rolls back, so does all of this.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void onOwnMessage(long senderId, long conversationId, long sequence) {
+    public void onNewMessage(long senderId, long conversationId, long sequence) {
+        cursors.incrementUnread(conversationId, senderId);
         cursors.advanceRead(senderId, conversationId, sequence);
     }
 

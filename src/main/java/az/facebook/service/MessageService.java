@@ -82,7 +82,7 @@ public class MessageService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Conversation not found"));
         MessageEntity saved = messages.saveAndFlush(
                 new MessageEntity(ids.nextId(), conversationId, sequence, senderId, clientMessageId, body));
-        receipts.onOwnMessage(senderId, conversationId, sequence);
+        receipts.onNewMessage(senderId, conversationId, sequence);
         return saved;
     }
 
