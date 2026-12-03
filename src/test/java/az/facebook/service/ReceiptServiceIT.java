@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import az.facebook.IntegrationTest;
 import az.facebook.repository.CursorRepository.CursorUpdate;
 import az.facebook.repository.CursorRepository.MemberCursors;
+import az.facebook.repository.CursorRepository.ReadUpdate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -121,11 +122,11 @@ class ReceiptServiceIT extends IntegrationTest {
         long phone = newDevice(vuqar, "iPhone");
         sendMany(ali, chat, 5);
 
-        CursorUpdate newer = receipts.markRead(vuqar, phone, chat, 5);
-        CursorUpdate older = receipts.markRead(vuqar, phone, chat, 3);
+        ReadUpdate newer = receipts.markRead(vuqar, phone, chat, 5);
+        ReadUpdate older = receipts.markRead(vuqar, phone, chat, 3);
 
-        assertThat(newer).isEqualTo(new CursorUpdate(5, true));
-        assertThat(older).isEqualTo(new CursorUpdate(5, false));
+        assertThat(newer).isEqualTo(new ReadUpdate(5, true, 0));
+        assertThat(older).isEqualTo(new ReadUpdate(5, false, 0));
         assertThat(readCursor(vuqar, chat)).isEqualTo(5);
     }
 
@@ -139,7 +140,7 @@ class ReceiptServiceIT extends IntegrationTest {
 
         assertThat(receipts.markRead(vuqar, phone, chat, 3).advanced()).isTrue();
         Instant updatedAt = readUpdatedAt(vuqar, chat);
-        assertThat(receipts.markRead(vuqar, phone, chat, 3)).isEqualTo(new CursorUpdate(3, false));
+        assertThat(receipts.markRead(vuqar, phone, chat, 3)).isEqualTo(new ReadUpdate(3, false, 0));
 
         assertThat(readUpdatedAt(vuqar, chat)).isEqualTo(updatedAt);
     }
@@ -176,7 +177,7 @@ class ReceiptServiceIT extends IntegrationTest {
         Collections.shuffle(sequences);
 
         CountDownLatch start = new CountDownLatch(1);
-        List<Future<CursorUpdate>> futures = new ArrayList<>();
+        List<Future<ReadUpdate>> futures = new ArrayList<>();
         try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
             for (int i = 0; i < sequences.size(); i++) {
                 long seq = sequences.get(i);
@@ -187,7 +188,7 @@ class ReceiptServiceIT extends IntegrationTest {
                 }));
             }
             start.countDown();
-            for (Future<CursorUpdate> f : futures) {
+            for (Future<ReadUpdate> f : futures) {
                 f.get();
             }
         }
@@ -209,7 +210,7 @@ class ReceiptServiceIT extends IntegrationTest {
 
         assertStatus(() -> receipts.markRead(vuqar, phone, chat, 3), HttpStatus.BAD_REQUEST);
         assertStatus(() -> receipts.markDelivered(vuqar, phone, chat, 0), HttpStatus.BAD_REQUEST);
-        assertThat(readCursor(vuqar, chat)).isNull();
+        assertThat(readCursor(vuqar, chat)).isZero(); // the row exists (unread count), the cursor never moved
     }
 
     @Test
