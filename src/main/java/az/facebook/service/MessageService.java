@@ -3,6 +3,7 @@ package az.facebook.service;
 import az.facebook.dto.response.MessageResponse;
 import az.facebook.entity.MessageEntity;
 import az.facebook.event.MessageCreatedEvent;
+import az.facebook.pagination.MessageCursor;
 import az.facebook.repository.ConversationSequenceRepository;
 import az.facebook.repository.MessageRepository;
 import az.facebook.util.SnowflakeIdGenerator;
@@ -12,6 +13,8 @@ import java.util.UUID;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.ScrollPosition;
+import org.springframework.data.domain.Window;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -79,6 +82,39 @@ public class MessageService {
         conversations.requireMember(conversationId, userId);
         return messages.findByConversationIdAndSequenceGreaterThanOrderBySequenceAsc(
                 conversationId, Math.max(0, afterSequence), Limit.of(Math.clamp(limit, 1, MAX_PAGE_SIZE)));
+    }
+
+    /**
+     * Message history, newest first, one page at a time — cursor pagination. Compare with offset pagination:
+     * <pre>
+     *   offset: findBy...(PageRequest.of(page, size))      → OFFSET page*size LIMIT size
+     *   cursor: findBy...(ScrollPosition, Limit.of(size))  → WHERE sequence &lt; :lastSeen LIMIT size+1
+     * </pre>
+     * Why cursor here: new messages keep arriving at the top. With OFFSET, every new message pushes the list down
+     * by one, so the next page repeats messages the user has already seen; and OFFSET 10000 reads and throws away
+     * 10000 rows. A cursor says "older than the last one I have", which stays correct while the list grows, and
+     * costs the same on page 1 and page 1000.
+     *
+     * @param cursor null for the first (newest) page; afterwards the {@code nextCursor} of the previous page
+     */
+    public CursorPage<MessageEntity> history(long userId, long conversationId, String cursor, int size) {
+        conversations.requireMember(conversationId, userId);
+        ScrollPosition position = cursor == null || cursor.isBlank()
+                ? ScrollPosition.keyset()                            // start: no "last row" yet
+                : MessageCursor.decode(cursor, conversationId);      // continue after the last row of the last page
+        Window<MessageEntity> window = messages.findByConversationIdOrderBySequenceDesc(
+                conversationId, position, Limit.of(Math.clamp(size, 1, MAX_PAGE_SIZE)));
+        String next = window.hasNext() && !window.isEmpty()
+                ? MessageCursor.encode(conversationId, window.positionAt(window.size() - 1))
+                : null;
+        return new CursorPage<>(window.getContent(), next);
+    }
+
+    /** {@code nextCursor} is null on the last page. */
+    public record CursorPage<T>(List<T> items, String nextCursor) {
+        public boolean hasNext() {
+            return nextCursor != null;
+        }
     }
 
     private MessageEntity insert(long senderId, long conversationId, UUID clientMessageId, String body) {

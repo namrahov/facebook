@@ -1,6 +1,7 @@
 package az.facebook.controller;
 
 import az.facebook.dto.request.SendMessageRequest;
+import az.facebook.dto.response.CursorPageResponse;
 import az.facebook.dto.response.MessageResponse;
 import az.facebook.security.CurrentUser;
 import az.facebook.service.MessageService;
@@ -45,5 +46,22 @@ public class MessageController {
         return messages.after(userId, conversationId, afterSequence, limit).stream()
                 .map(MessageResponse::from)
                 .toList();
+    }
+
+    /**
+     * History, newest first, with cursor pagination (scrolling up in a chat):
+     * <pre>
+     *   GET .../messages/history?size=20                → newest 20 + nextCursor
+     *   GET .../messages/history?size=20&amp;cursor=eyJj... → the 20 before those + nextCursor
+     *   ...                                              → last page: nextCursor null, hasNext false
+     * </pre>
+     * Messages that arrive while the user scrolls do not shift the pages.
+     */
+    @GetMapping("/history")
+    public CursorPageResponse<MessageResponse> history(@CurrentUser long userId, @PathVariable long conversationId,
+                                                       @RequestParam(required = false) String cursor,
+                                                       @RequestParam(defaultValue = "20") int size) {
+        var page = messages.history(userId, conversationId, cursor, size);
+        return new CursorPageResponse<>(page.items(), page.nextCursor(), page.hasNext()).map(MessageResponse::from);
     }
 }
