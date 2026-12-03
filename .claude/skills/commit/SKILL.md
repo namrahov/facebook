@@ -44,8 +44,6 @@ Read the actual diff, not just file names — the message describes **behaviour*
 
 Ask the user in one short question and wait for the answer if any of these is true:
 
-- A file to be committed contains a literal password or secret (e.g. `password: <value>` in
-  `src/main/resources/application*.yml` instead of `${DB_PASSWORD}`), or is a `.env` file.
 - An already-committed Liquibase changeset (`src/main/resources/db/changelog/changes/*.sql`) was edited
   instead of a new changeset being added.
 - The changes contain two clearly unrelated pieces of work → offer to split them into two commits.
